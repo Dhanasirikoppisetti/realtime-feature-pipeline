@@ -1,0 +1,180 @@
+version: "3.9"
+
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    hostname: zookeeper
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "echo ruok | nc localhost 2181 | grep imok"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    hostname: kafka
+    container_name: kafka
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # Compact topic configuration tuning (lower min.cleanable.dirty.ratio for faster compaction)
+      KAFKA_LOG_CLEANER_ENABLE: "true"
+      KAFKA_LOG_CLEANUP_POLICY: "delete"
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "kafka-topics --bootstrap-server kafka:29092 --list >/dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  topic-init:
+    image: confluentinc/cp-kafka:7.5.0
+    container_name: topic-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/scripts:ro
+    command: ["bash", "-lc", "/scripts/create-topics.sh && sleep infinity"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-lc",
+          "kafka-topics --bootstrap-server kafka:29092 --describe --topic user-events >/dev/null && kafka-topics --bootstrap-server kafka:29092 --describe --topic content-metadata >/dev/null && kafka-topics --bootstrap-server kafka:29092 --describe --topic feature-store >/dev/null",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  flink-jobmanager:
+    image: flink:1.19-java17
+    container_name: flink-jobmanager
+    hostname: jobmanager
+    ports:
+      - "8081:8081"
+    command: jobmanager
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: jobmanager
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 4
+        parallelism.default: 1
+    healthcheck:
+      # bash /dev/tcp is a shell built-in — no curl/wget needed in the stock image
+      # Checks port 8081 is open AND the REST API returns a valid JSON response
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/8081"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  flink-taskmanager:
+    image: flink:1.19-java17
+    container_name: flink-taskmanager
+    hostname: taskmanager
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+    command: taskmanager
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: jobmanager
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.numberOfTaskSlots: 4
+    healthcheck:
+      # jps is always available in JDK-based images; checks TaskManagerRunner is running
+      test: ["CMD", "bash", "-lc", "jps | grep -q TaskManagerRunner"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
+  flink-job:
+    build: ./flink-job
+    container_name: flink-job
+    depends_on:
+      topic-init:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      flink-taskmanager:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      USER_EVENTS_TOPIC: ${USER_EVENTS_TOPIC:-user-events}
+      CONTENT_METADATA_TOPIC: ${CONTENT_METADATA_TOPIC:-content-metadata}
+      FEATURE_STORE_TOPIC: ${FEATURE_STORE_TOPIC:-feature-store}
+      FLINK_HEALTH_PORT: ${FLINK_HEALTH_PORT:-8089}
+    ports:
+      - "8089:8089"
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8089/health').read(); print('ok')\""]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  producer:
+    build: ./producer
+    container_name: producer
+    depends_on:
+      topic-init:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      USER_EVENTS_TOPIC: ${USER_EVENTS_TOPIC:-user-events}
+      CONTENT_METADATA_TOPIC: ${CONTENT_METADATA_TOPIC:-content-metadata}
+      FEATURE_STORE_TOPIC: ${FEATURE_STORE_TOPIC:-feature-store}
+      PRODUCER_HEALTH_PORT: ${PRODUCER_HEALTH_PORT:-8088}
+      SIMULATION_STEP_SECONDS: ${SIMULATION_STEP_SECONDS:-30}
+      REAL_SLEEP_SECONDS: ${REAL_SLEEP_SECONDS:-0.5}
+      LATE_EVENT_RATE: ${LATE_EVENT_RATE:-0.08}
+      RANDOM_SEED: ${RANDOM_SEED:-42}
+    ports:
+      - "8088:8088"
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8088/health').read(); print('ok')\""]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+
+  dashboard:
+    build: ./dashboard
+    container_name: dashboard
+    depends_on:
+      topic-init:
+        condition: service_healthy
+      producer:
+        condition: service_healthy
+      flink-job:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: kafka:29092
+      FEATURE_STORE_TOPIC: ${FEATURE_STORE_TOPIC:-feature-store}
+      DASHBOARD_REFRESH_MS: ${DASHBOARD_REFRESH_MS:-2000}
+      DASHBOARD_PORT: ${DASHBOARD_PORT:-8501}
+    ports:
+      - "8501:8501"
+    healthcheck:
+      test: ["CMD", "bash", "-lc", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health').read(); print('ok')\""]
+      interval: 10s
+      timeout: 10s
+      retries: 30

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environment files — NEVER commit secrets
+.env
+
+# Docker volumes and data
+data/
+logs/
+
+# IDE / editor artifacts
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Java / Maven / Gradle artifacts (if Flink JAR is built locally)
+*.jar
+*.class
+target/
+.gradle/
+
+# Flink checkpoint / savepoint directories (if mapped locally)
+checkpoints/
+savepoints/
+
+# Jupyter notebooks checkpoints
+.ipynb_checkpoints/
