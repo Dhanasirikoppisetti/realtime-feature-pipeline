@@ -102,12 +102,18 @@ def _consume_loop() -> None:
             time.sleep(3)
 
 
+# Module-level flag so we only ever start ONE consumer thread per process,
+# regardless of how many browser sessions open the dashboard.
+_consumer_thread_started = False
+
+
 def _start_consumer_if_needed() -> None:
-    """Ensures the background Kafka consumer thread is running."""
-    if "consumer_started" not in st.session_state:
+    """Ensures the background Kafka consumer thread is running (process singleton)."""
+    global _consumer_thread_started
+    if not _consumer_thread_started:
+        _consumer_thread_started = True
         t = Thread(target=_consume_loop, daemon=True)
         t.start()
-        st.session_state["consumer_started"] = True
 
 
 def _freshness_str(dt: datetime | None) -> str:

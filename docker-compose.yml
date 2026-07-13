@@ -98,8 +98,8 @@ services:
         jobmanager.rpc.address: jobmanager
         taskmanager.numberOfTaskSlots: 4
     healthcheck:
-      # jps is always available in JDK-based images; checks TaskManagerRunner is running
-      test: ["CMD", "bash", "-lc", "jps | grep -q TaskManagerRunner"]
+      # pgrep is part of procps (always in Ubuntu/Debian); checks TaskManagerRunner process
+      test: ["CMD", "bash", "-c", "pgrep -f TaskManagerRunner > /dev/null 2>&1"]
       interval: 10s
       timeout: 5s
       retries: 20
@@ -112,7 +112,7 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      flink-taskmanager:
+      flink-jobmanager:
         condition: service_healthy
     environment:
       BOOTSTRAP_SERVERS: kafka:29092
